@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>LLM Cost Autopilot</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/prop-types@15.8.1/prop-types.js"></script>
+  <script crossorigin src="https://unpkg.com/recharts@2.15.0/umd/Recharts.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body, #root { margin: 0; width: 100%; height: 100%; }
+    body { font-family: Inter, ui-sans-serif, system-ui, sans-serif; overflow: hidden; }
+    button, input, textarea { font: inherit; }
+    button:focus, input:focus, textarea:focus { outline: none; }
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/plain" id="app-source">
+
+const { useState, useRef, useEffect, useCallback } = React;
+const {
+  ResponsiveContainer, PieChart, Pie, Cell,
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip
+} = window.Recharts || {};
+
+function svgIcon(children, props = {}) {
+  const size = props.size || 14;
+  const color = props.color || "currentColor";
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>;
+}
+function Send(props) {
+  const size = props.size || 14, color = props.color || "currentColor";
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill={color} aria-hidden="true"><path d="M2 21l21-9L2 3v7l15 2-15 2v7z"/></svg>;
+}
+function Zap(props) { return svgIcon(<><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" fill={props.color||"currentColor"} stroke="none"/></>, props); }
+function Loader2(props) { return <svg width={props.size||12} height={props.size||12} viewBox="0 0 24 24" fill="none" stroke={props.color||"currentColor"} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>; }
+function RefreshCw(props) { return svgIcon(<><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10"/><path d="M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></>, props); }
+function Sun(props) { return svgIcon(<><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></>, props); }
+function Moon(props) { return svgIcon(<path d="M21 12.79A9 9 0 1 1 11.21 3c.04.37.06.75.06 1.13A7.87 7.87 0 0 0 19.87 12c.38 0 .76-.02 1.13-.06z" fill={props.color||"currentColor"} stroke="none"/>, props); }
+function ArrowLeft(props) { return svgIcon(<><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></>, props); }
+function MessageSquare(props) { return svgIcon(<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>, props); }
+
+function MarkdownInline({ text, COLORS }) {
+  const parts = String(text ?? "").split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return <strong key={idx} style={{ color: COLORS.amber, fontWeight: 600 }}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return <code key={idx} style={{ fontFamily: MONO, fontSize: 12.5, backgroundColor: COLORS.border, padding: "1px 5px", borderRadius: 4 }}>{part.slice(1, -1)}</code>;
+    }
+    return part;
+  });
+}
+function BrowserMarkdown({ children, components }) {
+  const text = String(children ?? "");
+  const lines = text.split("\n");
+  const blocks = [];
+  let i = 0, key = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim().startsWith("```")) {
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i++]);
+      }
+      i++;
+      blocks.push(<pre key={key++} style={components?.pre ? undefined : {
+        backgroundColor: "#0D1117", border: "1px solid #232A34", borderRadius: 8,
+        padding: 10, overflowX: "auto", margin: "8px 0", fontFamily: MONO, fontSize: 12.5
+      }}><code style={{ fontFamily: MONO, fontSize: 12.5 }}>{codeLines.join("\n")}</code></pre>);
+      continue;
+    }
+    if (line.trim() === "") { i++; continue; }
+    const match = line.match(/^(#{1,3})\s+(.*)$/);
+    if (match) {
+      const level = match[1].length;
+      const size = level === 1 ? 16 : level === 2 ? 15 : 14;
+      blocks.push(<div key={key++} style={{ fontSize: size, fontWeight: level < 3 ? 700 : 600, margin: `${level === 1 ? 10 : 8}px 0 6px`, color: "inherit" }}><MarkdownInline text={match[2]} COLORS={components?._COLORS || {amber:"#FFB454",border:"#232A34"}} /></div>);
+      i++; continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*]\s+/, ""));
+        i++;
+      }
+      blocks.push(<ul key={key++} style={{ margin: "4px 0", paddingLeft: 20 }}>{items.map((it, idx) => <li key={idx} style={{ margin: "2px 0", lineHeight: 1.5 }}><MarkdownInline text={it} COLORS={components?._COLORS || {amber:"#FFB454",border:"#232A34"}} /></li>)}</ul>);
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
+        i++;
+      }
+      blocks.push(<ol key={key++} style={{ margin: "4px 0", paddingLeft: 20 }}>{items.map((it, idx) => <li key={idx} style={{ margin: "2px 0", lineHeight: 1.5 }}><MarkdownInline text={it} COLORS={components?._COLORS || {amber:"#FFB454",border:"#232A34"}} /></li>)}</ol>);
+      continue;
+    }
+    blocks.push(<p key={key++} style={{ margin: "6px 0", lineHeight: 1.6 }}><MarkdownInline text={line} COLORS={components?._COLORS || {amber:"#FFB454",border:"#232A34"}} /></p>);
+    i++;
+  }
+  return <div>{blocks}</div>;
+}
+const ReactMarkdown = BrowserMarkdown;
+
+const API_BASE = "http://localhost:8001";
+const API_KEY = "PASTE_YOUR_OWN_TEAM_KEY_HERE"; // from config/api_keys.yaml
+const authHeaders = { "X-API-Key": API_KEY };
+
+const DARK_COLORS = { bg: "#0B0E12", panel: "#12161C", panelAlt: "#171C24", border: "#232A34", text: "#E7EAEE", muted: "#7C8797", amber: "#FFB454", teal: "#4FD1A5", blue: "#7CA8FF", coral: "#FF6B6B", scrollbarThumb: "#333B47", scrollbarTrack: "transparent" };
+const LIGHT_COLORS = { bg: "#FFFFFF", panel: "#F7F7F8", panelAlt: "#EFEFF1", border: "#DEDEE2", text: "#1A1A1E", muted: "#6B6B74", amber: "#B8720A", teal: "#0E8A6A", blue: "#2E5FD6", coral: "#C43D3D", scrollbarThumb: "#C4C4CA", scrollbarTrack: "transparent" };
+const TIER_COLOR_KEYS = { 1: "teal", 2: "blue", 3: "coral" };
+const MODEL_PALETTE_KEYS = ["teal", "blue", "coral", "amber"];
+const MONO = "ui-monospace, SFMono-Regular, Menlo, monospace";
+const SANS = "Inter, ui-sans-serif, system-ui";
+const NAV_ITEMS = [
+  { key: "chat", label: "Chat", enabled: true },
+  { key: "dashboard", label: "Dashboard", enabled: true },
+  { key: "analytics", label: "Analytics", enabled: false },
+  { key: "models", label: "Models", enabled: false },
+  { key: "logs", label: "Logs", enabled: false },
+  { key: "evaluations", label: "Evaluations", enabled: false },
+  { key: "settings", label: "Settings", enabled: false },
+];
+
+function StatCard({ label, value, sub, COLORS, big }) {
+  return (
+    <div style={{ backgroundColor: COLORS.panelAlt, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: big ? 18 : 12 }}>
+      <div style={{ fontSize: big ? 12 : 11, marginBottom: big ? 8 : 4, color: COLORS.muted, textTransform: "uppercase", letterSpacing: "0.04em" }}>{label}</div>
+      <div style={{ fontSize: big ? 28 : 18, fontWeight: 600, fontFamily: MONO, color: COLORS.text }}>{value}</div>
+      {sub && <div style={{ fontSize: 11, marginTop: big ? 6 : 2, color: COLORS.muted }}>{sub}</div>}
+    </div>
+  );
+}
+function RoutingDecisionCard({ tier, confidence, model, cost, COLORS }) {
+  const row = { display: "flex", justifyContent: "space-between", padding: "4px 0", borderBottom: `1px solid ${COLORS.border}` };
+  const tierColor = COLORS[TIER_COLOR_KEYS[tier]] || COLORS.muted;
+  return (
+    <div style={{ backgroundColor: COLORS.panelAlt, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: 12, marginBottom: 8, fontSize: 12 }}>
+      <div style={row}><span style={{ color: COLORS.muted }}>Complexity</span><span style={{ color: tierColor }}>Tier {tier}{confidence != null ? ` - ${Math.round(confidence * 100)}% confidence` : ""}</span></div>
+      <div style={row}><span style={{ color: COLORS.muted }}>Selected model</span><span style={{ color: COLORS.teal }}>{model}</span></div>
+      <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}><span style={{ color: COLORS.muted }}>Estimated cost</span><span style={{ color: COLORS.amber }}>${cost.toFixed(5)}</span></div>
+    </div>
+  );
+}
+function RangeTabs({ range, setRange, COLORS, theme }) {
+  return (
+    <div style={{ display: "flex", borderRadius: 8, overflow: "hidden", border: `1px solid ${COLORS.border}` }}>
+      {["day", "week", "month", "year"].map((r) => (
+        <button key={r} onClick={() => setRange(r)} style={{ padding: "6px 14px", fontSize: 11.5, border: "none", cursor: "pointer", backgroundColor: range === r ? COLORS.amber : "transparent", color: range === r ? (theme === "dark" ? "#0B0E12" : "#FFFFFF") : COLORS.muted, fontWeight: range === r ? 600 : 400, textTransform: "capitalize" }}>{r}</button>
+      ))}
+    </div>
+  );
+}
+function SectionLabel({ children, COLORS }) {
+  return <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 12, color: COLORS.text, textTransform: "uppercase", letterSpacing: "0.05em" }}>{children}</div>;
+}
+
+function DashboardPage({ COLORS, theme, range, setRange, stats, recent, apiError, apiStatus, onBack, onRefresh }) {
+  const dist = stats?.tier_distribution || {};
+  const tierRows = [1, 2, 3].map((t) => ({ label: `Tier ${t}`, pct: Math.round(dist[String(t)] ?? dist[t] ?? 0), colorKey: TIER_COLOR_KEYS[t] }));
+  const modelPie = Object.entries(stats?.model_distribution || {}).map(([name, pct], i) => ({ name, value: pct, color: COLORS[MODEL_PALETTE_KEYS[i % MODEL_PALETTE_KEYS.length]] }));
+  const tierBarData = tierRows.map((r) => ({ name: r.label, pct: r.pct, fill: COLORS[r.colorKey] }));
+  const statusColor = apiStatus === "online" ? COLORS.teal : apiStatus === "offline" ? COLORS.coral : COLORS.muted;
+  const statusLabel = apiStatus === "online" ? "Online" : apiStatus === "offline" ? "Offline" : "Checking...";
+
+  return (
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, backgroundColor: COLORS.bg }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "16px 28px", borderBottom: `1px solid ${COLORS.border}` }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <button onClick={onBack} title="Back to chat" style={{ background: "none", border: `1px solid ${COLORS.border}`, borderRadius: 8, padding: 7, color: COLORS.text, cursor: "pointer", display: "flex" }}><ArrowLeft size={14} /></button>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 15 }}>Dashboard</div>
+            <div style={{ fontSize: 11.5, color: COLORS.muted, display: "flex", alignItems: "center", gap: 6, marginTop: 2 }}><span style={{ display: "inline-block", width: 6, height: 6, borderRadius: "50%", backgroundColor: statusColor }} />System {statusLabel} · {API_BASE}</div>
+          </div>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <RangeTabs range={range} setRange={setRange} COLORS={COLORS} theme={theme} />
+          <button onClick={onRefresh} title="Refresh" style={{ background: "none", border: `1px solid ${COLORS.border}`, borderRadius: 8, padding: 7, color: COLORS.muted, cursor: "pointer", display: "flex" }}><RefreshCw size={14} /></button>
+        </div>
+      </div>
+      <div className="autopilot-scroll" style={{ flex: 1, overflowY: "auto", padding: "24px 28px 40px" }}>
+        {apiError && <div style={{ fontSize: 13, marginBottom: 20, color: COLORS.coral, backgroundColor: theme === "dark" ? "#2A1616" : "#FDEAEA", border: `1px solid ${COLORS.coral}`, borderRadius: 10, padding: "10px 14px" }}>{apiError}</div>}
+        {(!stats || stats.call_count === 0) && !apiError && <div style={{ fontSize: 13, color: COLORS.muted, padding: "40px 0", textAlign: "center" }}>No requests logged yet in this range.</div>}
+        {stats && stats.call_count > 0 && (
+          <>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 14, marginBottom: 32 }}>
+              <StatCard COLORS={COLORS} big label="Total prompts" value={stats.call_count} />
+              <StatCard COLORS={COLORS} big label="Total cost" value={`$${stats.actual_cost.toFixed(4)}`} />
+              <StatCard COLORS={COLORS} big label="Avg cost / prompt" value={`$${(stats.actual_cost / stats.call_count).toFixed(5)}`} />
+              <StatCard COLORS={COLORS} big label="Total tokens" value={stats.total_tokens.toLocaleString()} />
+              <StatCard COLORS={COLORS} big label="Cost saved" value={`$${stats.saved.toFixed(4)}`} sub={`${Math.round(stats.saved_pct)}% vs all-gpt-4o`} />
+              <StatCard COLORS={COLORS} big label="Escalation rate" value={`${stats.escalation_rate.toFixed(1)}%`} />
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginBottom: 28 }}>
+              {modelPie.length > 0 && (
+                <div style={{ backgroundColor: COLORS.panel, border: `1px solid ${COLORS.border}`, borderRadius: 14, padding: 20 }}>
+                  <SectionLabel COLORS={COLORS}>Model usage</SectionLabel>
+                  <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
+                    <div style={{ width: 170, height: 170, flexShrink: 0 }}>
+                      <ResponsiveContainer><PieChart><Pie data={modelPie} dataKey="value" innerRadius={48} outerRadius={78} paddingAngle={2}>{modelPie.map((entry, i) => <Cell key={i} fill={entry.color} stroke="none" />)}</Pie></PieChart></ResponsiveContainer>
+                    </div>
+                    <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
+                      {modelPie.map((m) => <div key={m.name} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}><span style={{ display: "inline-block", borderRadius: "50%", width: 8, height: 8, backgroundColor: m.color, flexShrink: 0 }} /><span style={{ color: COLORS.text, flex: 1 }}>{m.name}</span><span style={{ color: COLORS.muted, fontFamily: MONO }}>{Math.round(m.value)}%</span></div>)}
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div style={{ backgroundColor: COLORS.panel, border: `1px solid ${COLORS.border}`, borderRadius: 14, padding: 20 }}>
+                <SectionLabel COLORS={COLORS}>Complexity distribution</SectionLabel>
+                <div style={{ height: 170 }}>
+                  <ResponsiveContainer>
+                    <BarChart data={tierBarData} layout="vertical" margin={{ left: 8, right: 16 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={COLORS.border} horizontal={false} />
+                      <XAxis type="number" domain={[0, 100]} tick={{ fill: COLORS.muted, fontSize: 11 }} axisLine={{ stroke: COLORS.border }} tickLine={false} />
+                      <YAxis type="category" dataKey="name" tick={{ fill: COLORS.muted, fontSize: 11 }} axisLine={{ stroke: COLORS.border }} tickLine={false} width={50} />
+                      <Tooltip contentStyle={{ backgroundColor: COLORS.panelAlt, border: `1px solid ${COLORS.border}`, borderRadius: 8, fontSize: 12 }} labelStyle={{ color: COLORS.text }} formatter={(v) => [`${v}%`, "Share"]} />
+                      <Bar dataKey="pct" radius={[0, 6, 6, 0]}>{tierBarData.map((entry, i) => <Cell key={i} fill={entry.fill} />)}</Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 20, marginBottom: 28 }}>
+              <div style={{ backgroundColor: COLORS.panel, border: `1px solid ${COLORS.border}`, borderRadius: 14, padding: 20 }}>
+                <SectionLabel COLORS={COLORS}>Predictor usage</SectionLabel>
+                <div style={{ fontSize: 26, fontWeight: 600, fontFamily: MONO, color: COLORS.text }}>{Math.round(stats.predictor_usage_rate)}%</div>
+                <div style={{ fontSize: 11.5, color: COLORS.muted, marginTop: 6 }}>of prompts routed by the learned predictor rather than heuristics</div>
+              </div>
+              <div style={{ backgroundColor: COLORS.panel, border: `1px solid ${COLORS.border}`, borderRadius: 14, padding: 20 }}>
+                <SectionLabel COLORS={COLORS}>Baseline cost (all GPT-4o)</SectionLabel>
+                <div style={{ fontSize: 26, fontWeight: 600, fontFamily: MONO, color: COLORS.text }}>${stats.baseline_cost.toFixed(4)}</div>
+                <div style={{ fontSize: 11.5, color: COLORS.muted, marginTop: 6 }}>what this range would have cost without routing</div>
+              </div>
+              <div style={{ backgroundColor: COLORS.panel, border: `1px solid ${COLORS.border}`, borderRadius: 14, padding: 20 }}>
+                <SectionLabel COLORS={COLORS}>Escalation rate</SectionLabel>
+                <div style={{ fontSize: 26, fontWeight: 600, fontFamily: MONO, color: COLORS.coral }}>{stats.escalation_rate.toFixed(1)}%</div>
+                <div style={{ fontSize: 11.5, color: COLORS.muted, marginTop: 6 }}>of low-confidence answers were escalated to a stronger model</div>
+              </div>
+            </div>
+            <div style={{ backgroundColor: COLORS.panel, border: `1px solid ${COLORS.border}`, borderRadius: 14, padding: 20 }}>
+              <SectionLabel COLORS={COLORS}>Recent routing decisions</SectionLabel>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                  <thead><tr>{["Prompt", "Tier", "Model", "Input tok", "Output tok", "Cost"].map((h) => <th key={h} style={{ textAlign: h === "Prompt" ? "left" : "right", padding: "8px 10px", color: COLORS.muted, fontWeight: 500, borderBottom: `1px solid ${COLORS.border}`, whiteSpace: "nowrap" }}>{h}</th>)}</tr></thead>
+                  <tbody>
+                    {recent.map((r, i) => (
+                      <tr key={i}>
+                        <td style={{ padding: "9px 10px", color: COLORS.text, borderBottom: `1px solid ${COLORS.border}`, maxWidth: 380, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.prompt}</td>
+                        <td style={{ padding: "9px 10px", textAlign: "right", borderBottom: `1px solid ${COLORS.border}`, color: COLORS[TIER_COLOR_KEYS[r.tier]] }}>{r.tier}</td>
+                        <td style={{ padding: "9px 10px", textAlign: "right", borderBottom: `1px solid ${COLORS.border}`, color: COLORS.teal, fontFamily: MONO }}>{r.model_key}</td>
+                        <td style={{ padding: "9px 10px", textAlign: "right", borderBottom: `1px solid ${COLORS.border}`, color: COLORS.muted, fontFamily: MONO }}>{r.input_tokens ?? "-"}</td>
+                        <td style={{ padding: "9px 10px", textAlign: "right", borderBottom: `1px solid ${COLORS.border}`, color: COLORS.muted, fontFamily: MONO }}>{r.output_tokens ?? "-"}</td>
+                        <td style={{ padding: "9px 10px", textAlign: "right", borderBottom: `1px solid ${COLORS.border}`, color: COLORS.amber, fontFamily: MONO }}>${r.actual_cost.toFixed(5)}</td>
+                      </tr>
+                    ))}
+                    {recent.length === 0 && <tr><td colSpan={6} style={{ padding: "16px 10px", textAlign: "center", color: COLORS.muted }}>No routing decisions in this range.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CostAutopilotDashboard() {
+  const [theme, setTheme] = useState("dark");
+  const COLORS = theme === "dark" ? DARK_COLORS : LIGHT_COLORS;
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState("");
+  const [range, setRange] = useState("day");
+  const [stats, setStats] = useState(null);
+  const [recent, setRecent] = useState([]);
+  const [apiError, setApiError] = useState(null);
+  const [sending, setSending] = useState(false);
+  const [sessionId, setSessionId] = useState(null);
+  const [apiStatus, setApiStatus] = useState("checking");
+  const [activeNav, setActiveNav] = useState("chat");
+  const [conversations, setConversations] = useState([]);
+  const bottomRef = useRef(null);
+
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+
+  const openConversation = useCallback(async (sessionIdToOpen) => {
+    setSessionId(sessionIdToOpen);
+    setActiveNav("chat");
+    try {
+      const res = await fetch(`${API_BASE}/v1/conversations/${sessionIdToOpen}`, { headers: authHeaders });
+      const rows = res.ok ? await res.json() : [];
+      const restored = rows.flatMap((r) => [
+        { role: "user", text: r.prompt },
+        { role: "assistant", text: r.response, model_key: r.model_key, tier: r.tier, cost_usd: r.cost_usd, input_tokens: r.input_tokens, output_tokens: r.output_tokens, confidence: null },
+      ]);
+      setMessages(restored);
+    } catch { setMessages([]); }
+  }, []);
+
+  const loadConversationsList = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/v1/conversations?limit=20`, { headers: authHeaders });
+      if (res.ok) setConversations(await res.json());
+    } catch {}
+  }, []);
+
+  useEffect(() => { loadConversationsList(); }, []);
+
+  const loadDashboard = useCallback(async (r) => {
+    try {
+      const [statsRes, recentRes] = await Promise.all([
+        fetch(`${API_BASE}/v1/stats?range=${r}`, { headers: authHeaders }),
+        fetch(`${API_BASE}/v1/recent-requests?range=${r}&limit=8`, { headers: authHeaders }),
+      ]);
+      if (!statsRes.ok || !recentRes.ok) throw new Error("bad response");
+      setStats(await statsRes.json());
+      setRecent(await recentRes.json());
+      setApiError(null);
+      setApiStatus("online");
+    } catch {
+      setApiError("Could not reach the API. Is uvicorn running on :8001?");
+      setStats(null);
+      setRecent([]);
+      setApiStatus("offline");
+    }
+  }, []);
+
+  useEffect(() => { loadDashboard(range); }, [range, loadDashboard]);
+
+  async function send() {
+    if (!input.trim() || sending) return;
+    const prompt = input;
+    setInput("");
+    setMessages((m) => [...m, { role: "user", text: prompt }]);
+    setSending(true);
+    try {
+      const res = await fetch(`${API_BASE}/v1/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ prompt, session_id: sessionId }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      setSessionId(data.session_id);
+      setMessages((m) => [...m, { role: "assistant", ...data }]);
+      loadDashboard(range);
+      loadConversationsList();
+    } catch (err) {
+      setMessages((m) => [...m, { role: "assistant", text: `Request failed: ${err.message}`, error: true }]);
+    } finally { setSending(false); }
+  }
+
+  function newChat() { setMessages([]); setSessionId(null); setInput(""); setActiveNav("chat"); }
+
+  const chatAssistantMsgs = messages.filter((m) => m.role === "assistant" && !m.error);
+  const chatUserMsgCount = messages.filter((m) => m.role === "user").length;
+  const chatTotalCost = chatAssistantMsgs.filter((m) => typeof m.cost_usd === "number").reduce((sum, m) => sum + m.cost_usd, 0);
+  const chatTotalTokens = chatAssistantMsgs.reduce((sum, m) => sum + (m.input_tokens || 0) + (m.output_tokens || 0), 0);
+  const chatModelCounts = {};
+  chatAssistantMsgs.forEach((m) => { if (!m.model_key) return; chatModelCounts[m.model_key] = (chatModelCounts[m.model_key] || 0) + 1; });
+  const chatModelDist = Object.entries(chatModelCounts).map(([name, count], i) => ({ name, value: (count / chatAssistantMsgs.length) * 100, color: COLORS[MODEL_PALETTE_KEYS[i % MODEL_PALETTE_KEYS.length]] }));
+  const chatTierCounts = { 1: 0, 2: 0, 3: 0 };
+  chatAssistantMsgs.forEach((m) => { if (m.tier) chatTierCounts[m.tier] = (chatTierCounts[m.tier] || 0) + 1; });
+  const chatTierRows = [1, 2, 3].map((t) => ({ label: `Tier ${t}`, pct: chatAssistantMsgs.length > 0 ? Math.round((chatTierCounts[t] / chatAssistantMsgs.length) * 100) : 0, colorKey: TIER_COLOR_KEYS[t] }));
+  const statusColor = apiStatus === "online" ? COLORS.teal : apiStatus === "offline" ? COLORS.coral : COLORS.muted;
+  const statusLabel = apiStatus === "online" ? "Online" : apiStatus === "offline" ? "Offline" : "Checking...";
+  const markdownComponents = {
+    h1: ({ children }) => <div style={{ fontSize: 16, fontWeight: 700, margin: "10px 0 6px", color: COLORS.text }}>{children}</div>,
+    h2: ({ children }) => <div style={{ fontSize: 15, fontWeight: 700, margin: "10px 0 6px", color: COLORS.text }}>{children}</div>,
+    h3: ({ children }) => <div style={{ fontSize: 14, fontWeight: 600, margin: "8px 0 4px", color: COLORS.text }}>{children}</div>,
+    p: ({ children }) => <p style={{ margin: "6px 0", lineHeight: 1.6 }}>{children}</p>,
+    strong: ({ children }) => <strong style={{ color: COLORS.amber, fontWeight: 600 }}>{children}</strong>,
+    ul: ({ children }) => <ul style={{ margin: "4px 0", paddingLeft: 20 }}>{children}</ul>,
+    ol: ({ children }) => <ol style={{ margin: "4px 0", paddingLeft: 20 }}>{children}</ol>,
+    li: ({ children }) => <li style={{ margin: "2px 0", lineHeight: 1.5 }}>{children}</li>,
+    code: ({ inline, children }) => inline ? <code style={{ fontFamily: MONO, fontSize: 12.5, backgroundColor: COLORS.border, padding: "1px 5px", borderRadius: 4 }}>{children}</code> : <code style={{ fontFamily: MONO, fontSize: 12.5 }}>{children}</code>,
+    pre: ({ children }) => <pre style={{ backgroundColor: theme === "dark" ? "#0D1117" : "#F0F0F2", border: `1px solid ${COLORS.border}`, borderRadius: 8, padding: 10, overflowX: "auto", margin: "8px 0" }}>{children}</pre>,
+  };
+
+  return (
+    <div style={{ display: "flex", height: "100vh", width: "100vw", backgroundColor: COLORS.bg, color: COLORS.text, fontFamily: SANS, textAlign: "left" }}>
+      <style>{`
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .autopilot-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+        .autopilot-scroll::-webkit-scrollbar-track { background: ${COLORS.scrollbarTrack}; }
+        .autopilot-scroll::-webkit-scrollbar-thumb { background: ${COLORS.scrollbarThumb}; border-radius: 4px; }
+        .autopilot-scroll::-webkit-scrollbar-thumb:hover { background: ${COLORS.muted}; }
+        .autopilot-scroll { scrollbar-width: thin; scrollbar-color: ${COLORS.scrollbarThumb} ${COLORS.scrollbarTrack}; }
+      `}</style>
+      <div className="autopilot-scroll" style={{ width: 208, flexShrink: 0, display: "flex", flexDirection: "column", backgroundColor: COLORS.panel, borderRight: `1px solid ${COLORS.border}` }}>
+        <div style={{ padding: "16px 16px 12px", display: "flex", alignItems: "center", gap: 8 }}>
+          <Zap size={16} color={COLORS.amber} />
+          <span style={{ fontWeight: 600, fontSize: 13 }}>LLM Autopilot</span>
+          <button onClick={() => setTheme(theme === "dark" ? "light" : "dark")} title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} style={{ marginLeft: "auto", background: "none", border: `1px solid ${COLORS.border}`, borderRadius: 8, padding: 5, color: COLORS.text, cursor: "pointer", display: "flex" }}>{theme === "dark" ? <Sun size={12} /> : <Moon size={12} />}</button>
+        </div>
+        <div style={{ padding: "0 12px 12px" }}><button onClick={newChat} style={{ width: "100%", padding: "8px 10px", borderRadius: 8, border: `1px solid ${COLORS.border}`, backgroundColor: COLORS.panelAlt, color: COLORS.text, fontSize: 12, cursor: "pointer", textAlign: "left" }}>+ New Chat</button></div>
+        <div style={{ padding: "4px 8px 2px", display: "flex", flexDirection: "column", gap: 2 }}>
+          {NAV_ITEMS.map((item) => (
+            <button key={item.key} onClick={() => item.enabled && setActiveNav(item.key)} disabled={!item.enabled} title={item.enabled ? undefined : "Not built yet"} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 10px", borderRadius: 8, border: "none", fontSize: 12, textAlign: "left", backgroundColor: activeNav === item.key && item.enabled ? COLORS.panelAlt : "transparent", color: item.enabled ? (activeNav === item.key ? COLORS.text : COLORS.muted) : COLORS.muted, cursor: item.enabled ? "pointer" : "default" }}>
+              <span style={{ display: "flex", alignItems: "center", gap: 8 }}>{item.key === "chat" && <MessageSquare size={13} />}{item.label}</span>
+              {!item.enabled && <span style={{ fontSize: 9, padding: "1px 5px", borderRadius: 999, backgroundColor: COLORS.border, color: COLORS.muted }}>soon</span>}
+            </button>
+          ))}
+        </div>
+        <div style={{ padding: "12px 8px 4px", fontSize: 10, textTransform: "uppercase", letterSpacing: "0.05em", color: COLORS.muted }}>Recent chats</div>
+        <div className="autopilot-scroll" style={{ flex: 1, overflowY: "auto", padding: "0 8px 8px", display: "flex", flexDirection: "column", gap: 2 }}>
+          {conversations.length === 0 && <div style={{ padding: "8px 10px", fontSize: 11, color: COLORS.muted }}>No conversations yet.</div>}
+          {conversations.map((c) => <button key={c.session_id} onClick={() => openConversation(c.session_id)} style={{ display: "block", width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 8, border: "none", backgroundColor: sessionId === c.session_id && activeNav === "chat" ? COLORS.panelAlt : "transparent", color: sessionId === c.session_id && activeNav === "chat" ? COLORS.text : COLORS.muted, fontSize: 11.5, cursor: "pointer", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={c.title}>{c.title}</button>)}
+        </div>
+        <div style={{ padding: "12px 16px", borderTop: `1px solid ${COLORS.border}`, display: "flex", alignItems: "center", gap: 6 }}><span style={{ display: "inline-block", width: 6, height: 6, borderRadius: "50%", backgroundColor: statusColor }} /><span style={{ fontSize: 11, color: COLORS.muted }}>System {statusLabel}</span></div>
+      </div>
+
+      {activeNav === "dashboard" ? (
+        <DashboardPage COLORS={COLORS} theme={theme} range={range} setRange={setRange} stats={stats} recent={recent} apiError={apiError} apiStatus={apiStatus} onBack={() => setActiveNav("chat")} onRefresh={() => loadDashboard(range)} />
+      ) : (
+        <>
+          <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "16px 24px", borderBottom: `1px solid ${COLORS.border}` }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}><Zap size={16} color={COLORS.amber} /><span style={{ fontWeight: 600, fontSize: 14 }}>Cost Autopilot</span></div>
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>{messages.length > 0 && <span style={{ fontSize: 12, color: COLORS.muted, fontFamily: MONO }}>This chat: <span style={{ color: COLORS.amber }}>${chatTotalCost.toFixed(5)}</span></span>}<span style={{ fontSize: 12, color: COLORS.muted }}>{API_BASE}</span></div>
+            </div>
+            <div className="autopilot-scroll" style={{ flex: 1, overflowY: "auto", padding: "20px 24px", display: "flex", flexDirection: "column", gap: 16 }}>
+              {messages.length === 0 && <div style={{ fontSize: 14, color: COLORS.muted }}>Ask anything -- routed live through your backend.</div>}
+              {messages.map((m, i) => (
+                <div key={i} style={{ display: "flex", justifyContent: m.role === "user" ? "flex-end" : "flex-start" }}>
+                  <div style={{ maxWidth: 480, width: "100%" }}>
+                    {m.role === "assistant" && !m.error && <RoutingDecisionCard tier={m.tier} confidence={m.confidence} model={m.model_key} cost={m.cost_usd} COLORS={COLORS} />}
+                    <div style={m.role === "user" ? { backgroundColor: COLORS.blue, color: theme === "dark" ? "#0B0E12" : "#FFFFFF", marginLeft: "auto", width: "fit-content", padding: "10px 16px", borderRadius: 16, fontSize: 14, lineHeight: 1.6 } : { backgroundColor: m.error ? (theme === "dark" ? "#3A1F1F" : "#FDEAEA") : COLORS.panelAlt, border: `1px solid ${COLORS.border}`, padding: "10px 16px", borderRadius: 16, fontSize: 14 }}>
+                      {m.role === "assistant" ? <ReactMarkdown components={{ ...markdownComponents, _COLORS: COLORS }}>{m.text}</ReactMarkdown> : m.text}
+                    </div>
+                  </div>
+                </div>
+              ))}
+              {sending && <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: COLORS.muted }}><Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} /> routing and generating...</div>}
+              <div ref={bottomRef} />
+            </div>
+            <div style={{ padding: "16px 24px", borderTop: `1px solid ${COLORS.border}` }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, borderRadius: 12, padding: "8px 12px", backgroundColor: COLORS.panelAlt, border: `1px solid ${COLORS.border}` }}>
+                <textarea value={input} onChange={(e) => { setInput(e.target.value); e.target.style.height = "auto"; e.target.style.height = Math.min(e.target.scrollHeight, 200) + "px"; }} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!sending) send(); } }} placeholder="Ask anything (Shift+Enter for a new line)" rows={1} style={{ flex: 1, background: "transparent", border: "none", outline: "none", fontSize: 14, color: COLORS.text, resize: "none", maxHeight: 200, overflowY: "auto", fontFamily: "inherit" }} disabled={sending} />
+                <button onClick={send} disabled={sending} style={{ padding: 8, borderRadius: 8, border: "none", backgroundColor: COLORS.amber, opacity: sending ? 0.5 : 1, cursor: sending ? "default" : "pointer" }}><Send size={14} color="#0B0E12" /></button>
+              </div>
+            </div>
+          </div>
+          <div className="autopilot-scroll" style={{ width: 384, flexShrink: 0, padding: 20, overflowY: "auto", backgroundColor: COLORS.panel, borderLeft: `1px solid ${COLORS.border}` }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}><span style={{ fontSize: 14, fontWeight: 600 }}>This chat</span><button onClick={() => setActiveNav("dashboard")} title="View full dashboard" style={{ fontSize: 11, background: "none", border: `1px solid ${COLORS.border}`, borderRadius: 999, padding: "3px 10px", color: COLORS.muted, cursor: "pointer" }}>Full dashboard</button></div>
+            <div style={{ fontSize: 11, color: COLORS.muted, marginBottom: 16 }}>{sessionId ? "Usage for this conversation" : "New chat -- nothing sent yet"}</div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 20 }}>
+              <StatCard COLORS={COLORS} label="Prompts" value={chatUserMsgCount} />
+              <StatCard COLORS={COLORS} label="Total cost" value={`$${chatTotalCost.toFixed(5)}`} />
+              <StatCard COLORS={COLORS} label="Avg cost/prompt" value={chatAssistantMsgs.length > 0 ? `$${(chatTotalCost / chatAssistantMsgs.length).toFixed(5)}` : "$0.00000"} />
+              <StatCard COLORS={COLORS} label="Total tokens" value={chatTotalTokens.toLocaleString()} />
+            </div>
+            {chatAssistantMsgs.length === 0 && <div style={{ fontSize: 12, color: COLORS.muted, marginBottom: 8 }}>Send a message to see which model handles it, its tier, and token/cost usage here.</div>}
+            {chatAssistantMsgs.length > 0 && (
+              <>
+                {chatModelDist.length > 0 && (
+                  <div style={{ marginBottom: 20 }}>
+                    <div style={{ fontSize: 12, marginBottom: 8, color: COLORS.muted }}>Model usage</div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                      <div style={{ width: 100, height: 100 }}><ResponsiveContainer><PieChart><Pie data={chatModelDist} dataKey="value" innerRadius={28} outerRadius={45} paddingAngle={2}>{chatModelDist.map((entry, i) => <Cell key={i} fill={entry.color} stroke="none" />)}</Pie></PieChart></ResponsiveContainer></div>
+                      <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 4 }}>{chatModelDist.map((m) => <div key={m.name} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11 }}><span style={{ display: "inline-block", borderRadius: "50%", width: 6, height: 6, backgroundColor: m.color }} /><span style={{ color: COLORS.text }}>{m.name}</span><span style={{ color: COLORS.muted }}>{Math.round(m.value)}%</span></div>)}</div>
+                    </div>
+                  </div>
+                )}
+                <div style={{ marginBottom: 20 }}>
+                  <div style={{ fontSize: 12, marginBottom: 8, color: COLORS.muted }}>Complexity distribution</div>
+                  {chatTierRows.map((row) => <div key={row.label} style={{ marginBottom: 8 }}><div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 4 }}><span style={{ color: COLORS.muted }}>{row.label}</span><span style={{ color: COLORS.text }}>{row.pct}%</span></div><div style={{ height: 6, borderRadius: 9999, width: "100%", backgroundColor: COLORS.border }}><div style={{ height: 6, borderRadius: 9999, width: `${row.pct}%`, backgroundColor: COLORS[row.colorKey] }} /></div></div>)}
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, marginBottom: 8, color: COLORS.muted }}>Messages in this chat</div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{chatAssistantMsgs.map((m, i) => <div key={i} style={{ borderRadius: 8, padding: 8, fontSize: 11, backgroundColor: COLORS.panelAlt, border: `1px solid ${COLORS.border}` }}><div style={{ display: "flex", justifyContent: "space-between" }}><span style={{ color: COLORS[TIER_COLOR_KEYS[m.tier]] || COLORS.muted }}>Tier {m.tier ?? "-"} - {m.model_key || "cache"}</span><span style={{ color: COLORS.amber }}>${(m.cost_usd || 0).toFixed(5)}</span></div><div style={{ display: "flex", justifyContent: "space-between", marginTop: 4, color: COLORS.muted }}><span>{(m.input_tokens || 0)} in / {(m.output_tokens || 0)} out</span></div></div>)}</div>
+                </div>
+              </>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<CostAutopilotDashboard />);
+  </script>
+
+  <script>
+    const sourceCode = document.getElementById("app-source").textContent;
+    const transformed = Babel.transform(sourceCode, { presets: [["react", { runtime: "classic" }]] }).code;
+    const script = document.createElement("script");
+    script.textContent = transformed;
+    document.body.appendChild(script);
+  </script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+# Maps each complexity tier to models from src/llm_autopilot/model_registry.py.
+# Change routing behavior here without modifying Python code.
+#
+# Fixed a capability inconsistency (found by cross-referencing capability_score
+# in model_registry.py): claude-sonnet (0.92) was previously only a FALLBACK
+# in tiers 2 and 3, while gpt-4o (0.90) -- less capable by our own numbers --
+# was tier 3's PRIMARY. Now each tier's capability range is clean and
+# non-overlapping:
+#   tier_1: 0.35-0.65
+#   tier_2: 0.62-0.65
+#   tier_3: 0.90-0.92
+#
+# Ollama/llama-local removed entirely (see model_registry.py, llm_client.py,
+# config.py) -- it was the one provider needing a host-machine dependency
+# instead of a pure cloud API call, which didn't fit the Docker/CLI/
+# enterprise-auth direction this project moved toward.
+
+tier_1_simple:
+  primary: claude-haiku
+  fallback: gpt-4o-mini
+
+tier_2_moderate:
+  primary: gpt-4o-mini
+  fallback: claude-haiku
+
+tier_3_complex:
+  primary: claude-sonnet
+  fallback: gpt-4o

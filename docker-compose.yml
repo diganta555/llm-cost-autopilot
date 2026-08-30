@@ -1,0 +1,38 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: root
+      POSTGRES_DB: autopilot
+    volumes:
+      - postgres_data:/var/lib/postgresql/data  # survives container restarts/rebuilds
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    ports:
+      - "8020:8000"  # 8000 was taken by an unrelated Portainer container on this host
+    env_file:
+      - .env  # your real provider API keys, never baked into the image itself
+    environment:
+      # Overrides whatever DATABASE_URL is in .env -- inside Docker's
+      # network, containers reach each other by SERVICE NAME ("db"),
+      # never "localhost". This is the exact class of mistake that
+      # cost real debugging time when set up locally -- "localhost"
+      # inside a container means the container itself, not the host
+      # machine or a sibling container.
+      DATABASE_URL: postgresql://postgres:root@db:5432/autopilot
+    depends_on:
+      db:
+        condition: service_healthy  # waits for Postgres to actually accept connections, not just "container started"
+    volumes:
+      - ./config:/app/config  # edit routing_map.yaml/api_keys.yaml on the host, no rebuild needed
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

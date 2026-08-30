@@ -1,0 +1,15 @@
+# Copy this file to config/api_keys.yaml and fill in real, freshly
+# generated keys. Never commit the actual api_keys.yaml -- this
+# template is safe to commit since it contains no real secrets.
+#
+# Generate a real key with:
+#   python3 -c "import secrets; print(secrets.token_urlsafe(24))"
+
+teams:
+  team-alpha:
+    api_key: "REPLACE_WITH_YOUR_OWN_GENERATED_KEY"
+    daily_budget_usd: 5.00
+
+  admin:
+    api_key: "REPLACE_WITH_YOUR_OWN_GENERATED_KEY"
+    daily_budget_usd: 100.00
